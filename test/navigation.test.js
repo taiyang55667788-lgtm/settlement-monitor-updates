@@ -59,7 +59,7 @@ test('fills the three login fields and recognizes a spaced login button', () => 
   const inputs = [new MockInput('text', 'captcha'), new MockInput('password', 'password'), new MockInput('text', 'username')];
   let clicked = false;
   const button = { innerText: '登 录', click: () => { clicked = true; } };
-  const document = { querySelectorAll: (selector) => selector === 'input' ? inputs : [button] };
+  const document = { querySelectorAll: selector => selector === 'input' ? inputs : selector.startsWith('button') ? [button] : [] };
   const FakeEvent = class {};
   const fakeWindow = { alert() {} };
   const run = new Function('document', 'window', 'HTMLInputElement', 'Event', `return ${loginSubmissionScript('agent01', 'pass01', '4821')};`);
@@ -70,7 +70,9 @@ test('fills the three login fields and recognizes a spaced login button', () => 
 
 test('submits through the real input type=button login control', () => {
   class MockInput {
-    constructor(type, name, value = '') { this.type = type; this.name = name; this.value = value; }
+    constructor(type, name, value = '') { this.type = type; this.name = name; this.storedValue = value; }
+    set value(value) { this.storedValue = value; }
+    get value() { return this.storedValue; }
     dispatchEvent() {}
     getAttribute() { return ''; }
   }
@@ -80,8 +82,7 @@ test('submits through the real input type=button login control', () => {
   const document = {
     querySelectorAll: (selector) => {
       if (selector === 'input') return inputs;
-      assert.match(selector, /input\[type=button\]/);
-      return [login];
+      return selector.startsWith('button') ? [login] : [];
     },
   };
   const run = new Function('document', 'window', 'HTMLInputElement', 'Event', `return ${loginSubmissionScript('agent01', 'pass01', '4821')};`);
@@ -185,4 +186,22 @@ test('reads a visible website login failure message', () => {
   const run = new Function('document', 'window', 'getComputedStyle', `return ${loginFailureScript()};`);
   const result = run(document, {}, () => ({ display: 'block', visibility: 'visible' }));
   assert.equal(result, '验证码错误，请重新输入');
+});
+
+test('fresh login errors ignore old page hints while accepting a newly emitted identical alert', () => {
+  const message = { innerText: '账号或密码错误', getBoundingClientRect: () => ({ width: 100, height: 20 }) };
+  const document = { body: { innerText: message.innerText }, querySelectorAll: () => [message] };
+  const win = { __settlementMonitorLoginAttempt: { baseline: message.innerText, alerted: false }, __settlementMonitorLoginError: '' };
+  const run = new Function('document', 'window', 'getComputedStyle', `return ${loginFailureScript(true)};`);
+  const style = () => ({ display: 'block', visibility: 'visible' });
+  assert.equal(run(document, win, style), '');
+  win.__settlementMonitorLoginAttempt.inlineChanged = true;
+  assert.equal(run(document, win, style), message.innerText);
+  win.__settlementMonitorLoginAttempt.inlineChanged = false;
+  win.__settlementMonitorLoginAttempt.alerted = true;
+  win.__settlementMonitorLoginError = message.innerText;
+  assert.equal(run(document, win, style), message.innerText);
+  win.__settlementMonitorLoginError = '';
+  message.innerText = '验证码错误';
+  assert.equal(run(document, win, style), '验证码错误');
 });

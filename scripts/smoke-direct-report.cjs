@@ -4,17 +4,31 @@ const { app, BrowserWindow, session } = require('electron');
 const { SiteClient, settlementWeekRange } = require('../electron/monitor');
 const { loadLoginPage } = require('../electron/login-page-load');
 const { captureFailureScene } = require('../electron/failure-scene');
+const { loginSubmissionScript } = require('../electron/navigation');
 let phase = 'startup';
 const deadline = setTimeout(() => { console.error(`Direct report smoke timed out: ${phase}`); app.exit(1); }, 45000);
 
 app.whenReady().then(async () => {
   const week = settlementWeekRange(); let failDirect = false; let calls = 0;
+  const syntheticLoginLoads = new Map();
   const table = (name, amount) => {
     const row = (name, value) => `<tr><td onclick="child('${name}')">${name}</td><td>代理</td>${[1,1,1,1,2,2,2,value,...Array(10).fill(0)].map(x=>`<td>${x}</td>`).join('')}</tr>`;
     return `<table id="mytable"><tr>${['代理账号','名称','笔数','会员数','下注金额','有效金额','输赢','退水','盈亏结果','应收下线',...Array(10).fill('其他')].map(x=>`<th>${x}</th>`).join('')}</tr>${row(name,amount)}${row('合计',amount)}</table>`;
   };
   const server = http.createServer(async (req,res) => {
     res.setHeader('Content-Type','text/html; charset=utf-8');
+    if (req.url.startsWith('/synthetic-login?')) {
+      const mode = new URL(req.url, 'http://fixture.invalid').searchParams.get('mode');
+      const count = (syntheticLoginLoads.get(mode) || 0) + 1;
+      syntheticLoginLoads.set(mode, count);
+      const reject = mode === 'reject' || (mode === 'recover' && count === 1);
+      const outcome = mode === 'locked' ? "alert('账号已锁定')" : reject ? "alert('账号或密码错误。')" : 'window.syntheticLoggedIn=true';
+      res.end(`<input name="username" style="display:none"><input type="password" style="display:none">
+        <form id="login"><input name="account" ${mode === 'rewrite' ? `onchange="this.value='rewritten'"` : ''}><input name="password" type="password"><input name="code">
+        ${mode === 'ambiguous' ? '<input name="captcha">' : ''}
+        <span role="alert">验证码错误</span><button type="button" onclick="window.syntheticSubmissions=(window.syntheticSubmissions||0)+1;if(this.form.account.value==='fixture'&&this.form.password.value==='fixture-password'&&this.form.code.value==='4821'){${outcome}}else{alert('字段填写未通过')} return false">登 录</button></form>`);
+      return;
+    }
     if (req.url === '/slow-login') {
       res.setHeader('Set-Cookie', 'loginReadyCookie=yes; HttpOnly; SameSite=Lax; Path=/');
       res.end('<input><input type="password"><input><img width="80" height="30" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"><iframe src="/slow-child"></iframe>'); return;
@@ -131,6 +145,44 @@ app.whenReady().then(async () => {
       await loginWin.webContents.executeJavaScript('document.body.append("其他地方登录")');
       await captchaClient.rememberLoginScene();
       assert.match(captchaClient.status.sessionRecoveryReason, /明确提示其他地方/);
+      phase='verifying synthetic login fields, fresh rejection and one bounded recovery';
+      for (const mode of ['recover', 'reject', 'locked', 'rewrite', 'ambiguous']) {
+        await loginWin.loadURL('about:blank');
+        const recovery = new SiteClient({ id:'synthetic-login', username:'fixture', password:'fixture-password' }, {});
+        recovery.window = loginWin;
+        recovery.ownsWindow = true;
+        recovery.isLoggedIn = async () => loginWin.webContents.executeJavaScript('window.syntheticLoggedIn===true');
+        recovery.loadLoginPage = async url => loginWin.loadURL(url);
+        let refreshes = 0;
+        recovery.refreshCaptcha = async () => { refreshes++; };
+        recovery.readCaptcha = async () => ({digits:'4821',fingerprint:'synthetic-'+refreshes,decisive:true});
+        const attempt = recovery.login(origin+'/synthetic-login?mode='+mode);
+        if (mode === 'recover') {
+          await attempt;
+          assert.equal(syntheticLoginLoads.get(mode), 2);
+          assert.equal(refreshes, 2);
+          assert.equal(await recovery.isLoggedIn(), true);
+          assert.equal(await loginWin.webContents.executeJavaScript("document.querySelector('input[style]').value"), '');
+        } else if (mode === 'reject') {
+          await assert.rejects(attempt, {code:'LOGIN_REJECTED_AMBIGUOUS'});
+          assert.equal(syntheticLoginLoads.get(mode), 2);
+        } else if (mode === 'locked') {
+          await assert.rejects(attempt, /锁定/);
+          assert.equal(syntheticLoginLoads.get(mode), 1);
+        } else {
+          await assert.rejects(attempt, {code:'LOGIN_FORM_INVALID'});
+          assert.equal(await loginWin.webContents.executeJavaScript('window.syntheticSubmissions||0'), 0);
+        }
+      }
+      await loginWin.loadURL('about:blank');
+      await loginWin.webContents.executeJavaScript(`document.body.innerHTML='<form><input name="account"><input type="password"><input name="code"><span class="error">旧提示错误</span><button type="button">登录</button></form>'`);
+      await loginWin.webContents.executeJavaScript(loginSubmissionScript('fixture','fixture-password','4821'));
+      const hintClient = new SiteClient({},{}); hintClient.window=loginWin;
+      assert.equal(await hintClient.readLoginFailure(true),'');
+      await loginWin.webContents.executeJavaScript('document.querySelector(".error").textContent="旧提示错误"');
+      assert.equal(await hintClient.readLoginFailure(true),'旧提示错误');
+      await loginWin.webContents.executeJavaScript('document.querySelector(".error").textContent="验证码已过期"');
+      assert.equal(await hintClient.readLoginFailure(true),'验证码已过期');
       await loginWin.loadURL('about:blank');
       assert.equal((await captureFailureScene(loginWin)).document, 'blank');
     } finally { loginWin.destroy(); }

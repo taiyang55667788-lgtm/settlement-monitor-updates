@@ -30,6 +30,7 @@ const {
   crownLoginPrefillScript,
   selectCaptchaCandidateDetails,
   isCredentialFailure,
+  isAmbiguousCredentialFailure,
   loginFailureScript,
 } = require('./navigation');
 
@@ -39,6 +40,8 @@ function loginProbeFallback(error) {
   return false;
 }
 function failureKind(error) {
+  if (error?.code === 'LOGIN_REJECTED_AMBIGUOUS') return '登录校验未通过';
+  if (error?.code === 'LOGIN_FORM_INVALID' || /LOGIN_FORM_INVALID/.test(error?.message || '')) return '登录表单校验';
   if (['CAPTCHA_IMAGE_LOAD_TIMEOUT', 'CAPTCHA_IMAGE_NOT_READY'].includes(error?.code)) return '网络或加载超时';
   if (isCredentialFailure(String(error?.message || error))) return '账号凭据';
   return failureCategory(error);
@@ -174,7 +177,9 @@ async function waitUntil(win, test, timeoutMs = 15000) {
 
 async function executePageAction(win, script) {
   try {
-    return await win.webContents.executeJavaScript(script, true);
+    const result = await win.webContents.executeJavaScript(script, true);
+    if (result?.loginFormInvalid) throw Object.assign(new Error('登录表单字段或填写结果校验未通过，请盘内查看'), { code: 'LOGIN_FORM_INVALID' });
+    return result;
   } catch (error) {
     if (isTransientScriptError(error)) return undefined;
     if (/Script failed to execute/i.test(error?.message || '') && win.webContents.isLoading()) return undefined;
@@ -473,22 +478,22 @@ class SiteClient {
     throw new Error(`皇冠登录页无法加载（${failures.join('；') || lastError?.message || '三个允许域名均不可用'}）`);
   }
 
-  async readLoginFailure() {
-    return this.window.webContents.executeJavaScript(loginFailureScript(), true).catch(() => '');
+  async readLoginFailure(freshSubmission = false) {
+    return this.window.webContents.executeJavaScript(loginFailureScript(freshSubmission), true).catch(() => '');
   }
 
-  async waitForLoginOutcome(timeoutMs = 10000, ignoredFailure = '') {
+  async waitForLoginOutcome(timeoutMs = 10000, ignoredFailure = '', freshSubmission = false) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (await this.isLoggedIn().catch(loginProbeFallback)) return { loggedIn: true, failure: '' };
-      const failure = await this.readLoginFailure();
-      if (failure && failure !== ignoredFailure) return { loggedIn: false, failure };
+      const failure = await this.readLoginFailure(freshSubmission);
+      if (failure && (freshSubmission || failure !== ignoredFailure)) return { loggedIn: false, failure };
       await sleep(350);
     }
     return { loggedIn: false, failure: '' };
   }
 
-  async login(agentUrl) {
+  async login(agentUrl, { credentialRetry = false } = {}) {
     if (accountSystemId(this.account) === 'crown') return this.loginCrown(agentUrl);
     this.status.stage = '正在检查登录会话';
     this.onProgress?.();
@@ -544,12 +549,22 @@ class SiteClient {
       const captcha = recognition.digits;
       const baselineFailure = await this.readLoginFailure();
       await executePageAction(this.window, loginSubmissionScript(this.account.username, this.account.password, captcha));
-      const outcome = await this.waitForLoginOutcome(10000, baselineFailure);
+      const outcome = await this.waitForLoginOutcome(10000, baselineFailure, true);
       if (outcome.loggedIn) {
+        await executePageAction(this.window, 'window.__settlementMonitorLoginObserver?.disconnect()').catch(() => {});
         this.status.stage = '账号登录成功';
         return;
       }
       lastFailure = outcome.failure || '网站未进入报表页面';
+      if (isAmbiguousCredentialFailure(lastFailure)) {
+        if (!credentialRetry) {
+          this.status.stage = '网站返回账号或密码错误，正在刷新登录页和验证码补试 1/1';
+          this.onProgress?.();
+          await this.rememberLoginScene();
+          return this.login(agentUrl, { credentialRetry: true });
+        }
+        throw Object.assign(new Error('网站再次返回账号或密码错误；已刷新登录页和验证码补试，请人工核验登录'), { code: 'LOGIN_REJECTED_AMBIGUOUS' });
+      }
       if (isCredentialFailure(lastFailure)) throw new Error(`网站提示：${lastFailure}`);
       this.status.stage = `验证码未通过，正在更换（第 ${attempt}/3 次）`;
       await this.refreshCaptcha();
@@ -1807,6 +1822,7 @@ class MonitorService {
         // recovery message without having sent a threshold alert.
         failureNotified: account?.monitorHealth?.alertThresholdVersion === 2 && Boolean(account?.monitorHealth?.failureNotified),
         escalationNotified: Boolean(account?.monitorHealth?.escalationNotified),
+        manualNotified: Boolean(account?.monitorHealth?.manualNotified),
         freshnessNotified: Boolean(account?.monitorHealth?.freshnessNotified),
         freshnessSince: account?.monitorHealth?.freshnessSince || new Date().toISOString(),
       });
@@ -2190,6 +2206,7 @@ class MonitorService {
       if (current) current.monitorHealth = {
         lastSuccessAt: status.lastSuccessAt || '', consecutiveFailures: status.consecutiveFailures || 0,
         failureNotified: Boolean(status.failureNotified), escalationNotified: Boolean(status.escalationNotified), alertThresholdVersion: 2,
+        manualNotified: Boolean(status.manualNotified),
         freshnessNotified: Boolean(status.freshnessNotified), freshnessSince: status.freshnessSince,
       };
     });
@@ -2202,7 +2219,11 @@ class MonitorService {
       // The configured value is the notification threshold, not a second
       // escalation after an immediate first alert.  A full successful root
       // read resets this chain; child-branch failures do not enter it.
-      if (failed && status.consecutiveFailures >= escalation && !status.failureNotified) {
+      if (failed && status.status === 'manual' && !status.manualNotified) {
+        await this.sendOperationalTelegram(`⚠️ 交收监控需要人工处理\n账号：${account.name}\n自动读取已暂停，请打开“盘内查看”核验登录后点击刷新。\n原因：${status.error || status.failureKind || '登录需要人工处理'}\n时间：${new Date().toLocaleString('zh-CN')}`);
+        status.manualNotified = true;
+        status.failureNotified = true;
+      } else if (failed && status.consecutiveFailures >= escalation && !status.failureNotified) {
         await this.sendOperationalTelegram(`⚠️ 交收监控读取失败\n账号：${account.name}\n连续失败：${status.consecutiveFailures} 次（提醒阈值 ${escalation} 次）\n失败来源：${status.failureScope || status.failureKind || '读取过程'}\n位置：${status.error}\n时间：${new Date().toLocaleString('zh-CN')}`);
         status.failureNotified = true;
         status.escalationNotified = true;
@@ -2210,6 +2231,7 @@ class MonitorService {
         await this.sendOperationalTelegram(`✅ 交收监控恢复正常\n账号：${account.name}\n时间：${new Date().toLocaleString('zh-CN')}`);
         status.failureNotified = false;
         status.escalationNotified = false;
+        status.manualNotified = false;
       }
     } catch (error) {
       this.store.addEvent('error', `${account.name}：健康通知入队失败：${error.message}`, account.id);
@@ -2786,7 +2808,8 @@ class MonitorService {
         });
       } catch { this.store.addEvent('error', '失败现场摘要保存失败，未影响原恢复流程', accountId); }
       manualCrownVerification = error?.code === 'CROWN_HUMAN_VERIFICATION_REQUIRED';
-      const manualRequired = manualCrownVerification || ['验证码', '账号凭据'].includes(failureKind(error));
+      const manualRequired = manualCrownVerification || error.code === 'LOGIN_REJECTED_AMBIGUOUS'
+        || ['验证码', '账号凭据', '登录表单校验'].includes(failureKind(error));
       status.status = manualRequired ? 'manual' : 'error';
       const detail = error.message || String(error);
       status.failureKind = failureKind(error);
@@ -2794,6 +2817,8 @@ class MonitorService {
       status.failureScope = error.code === 'REPORT_PAGE_TIMEOUT' || error.code === 'READ_WATCHDOG'
         ? '本周报表页面/会话'
         : status.failureKind === '登录状态' ? '登录会话'
+          : error.code === 'LOGIN_REJECTED_AMBIGUOUS' ? '登录校验'
+          : status.failureKind === '登录表单校验' ? '登录表单'
           : status.failureKind === '验证码' ? '图形验证码'
             : status.failureKind === '账号凭据' ? '账号凭据'
               : '根报表读取';

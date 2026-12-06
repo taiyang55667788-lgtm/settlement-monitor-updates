@@ -245,14 +245,19 @@ test('suspend aborts old reading; resume coalesces requests and never starts con
 });
 
 test('credential failures require manual action and are not repeatedly submitted by timer or network recovery', async () => {
-  const store = fixture(); store.state.accounts.push({ id: 'a', enabled: true }); let calls = 0;
+  const store = fixture(); store.state.alertPolicy = { failureEscalation: 3 }; store.state.accounts.push({ id: 'a', enabled: true }); let calls = 0;
   const service = new MonitorService(store, () => {}, { createSiteClient: () => ({
     async open() {}, async readThisWeekSettlement() { calls++; throw new Error('密码错误'); }, async close() {},
   }) });
   await service.check('a');
   assert.equal(service.status('a').status, 'manual');
+  assert.equal(store.state.notificationOutbox.length, 1);
+  assert.match(store.state.notificationOutbox[0].text, /需要人工处理/);
+  await service.check('a');
+  assert.equal(store.state.notificationOutbox.length, 1);
+  service.outbox.flush = async () => {};
   await service.tick(); service.resume();
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   service.stop();
 });
 
@@ -266,4 +271,45 @@ test('profit and receivable delivery receipts do not overwrite each other', asyn
   const key = require('../electron/alert-ledger').alertLedgerKey(['agent'], 100);
   assert.equal(store.state.accounts[0].deliveredAlertHistory.agents[key].currentLevel, 2);
   assert.equal(store.state.accounts[0].profitDeliveredAlertHistory.agents[key].currentLevel, -3);
+});
+
+
+test('manual intervention notification survives restart and sends one recovery after a valid read', async () => {
+  const store = fixture(); store.state.alertPolicy = { failureEscalation: 3 };
+  const account = {id:'manual-health',enabled:true}; store.state.accounts.push(account);
+  let service = new MonitorService(store,()=>{}); let status=service.status(account.id);
+  Object.assign(status,{status:'manual',error:'登录校验需要人工处理'});
+  await service.updateHealth(account,status,true);
+  assert.equal(store.state.notificationOutbox.length,1);
+  assert.equal(status.consecutiveFailures,1);
+  service=new MonitorService(store,()=>{}); status=service.status(account.id);
+  Object.assign(status,{status:'manual',error:'登录校验需要人工处理'});
+  await service.updateHealth(account,status,true);
+  assert.equal(store.state.notificationOutbox.length,1);
+  status.status='ok'; await service.updateHealth(account,status,false);
+  assert.equal(store.state.notificationOutbox.length,2);
+  assert.match(store.state.notificationOutbox[1].text,/恢复正常/);
+  assert.equal(account.monitorHealth.manualNotified,false);
+});
+
+test('ambiguous login and form validation failures immediately notify during opening recovery', async () => {
+  for (const [code, message, kind] of [
+    ['LOGIN_REJECTED_AMBIGUOUS', '网站再次返回账号或密码错误，请人工核验', '登录校验未通过'],
+    ['LOGIN_FORM_INVALID', '登录表单字段校验未通过', '登录表单校验'],
+  ]) {
+    const store = fixture(); store.state.alertPolicy = {failureEscalation:3};
+    const account={id:'login-notification',name:'测试账号',enabled:true}; store.state.accounts.push(account);
+    const service = new MonitorService(store,()=>{}, {createSiteClient:()=>({
+      async open(){}, async close(){},
+      async readThisWeekSettlement(){ throw Object.assign(new Error(message),{code}); },
+    })});
+    service.status(account.id).openingRecovery=true;
+    await service.check(account.id);
+    const status=service.status(account.id);
+    assert.equal(status.status,'manual'); assert.equal(status.failureKind,kind);
+    assert.equal(status.consecutiveFailures,1);
+    assert.equal(store.state.notificationOutbox.length,1);
+    assert.match(store.state.notificationOutbox[0].text,/需要人工处理/);
+    service.stop();
+  }
 });
