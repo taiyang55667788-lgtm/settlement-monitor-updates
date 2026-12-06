@@ -1,14 +1,14 @@
 # 交收监控维护上下文
 
-更新日期：2026-11-12。本文为当前维护入口，用户规则见 [README.md](README.md)。历史版本原文完整保存在 [维护历史归档](docs/history/MAINTENANCE_CONTEXT-2026-10-16.md) 与 [README 历史归档](docs/history/README-2026-10-16.md)，不应据旧段落改变现行行为。
+更新日期：2026-12-06。本文为当前维护入口，用户规则见 [README.md](README.md)。历史版本原文完整保存在 [维护历史归档](docs/history/MAINTENANCE_CONTEXT-2026-10-16.md) 与 [README 历史归档](docs/history/README-2026-10-16.md)，不应据旧段落改变现行行为。
 
-## 待发布，登录校验与人工处理通知修复
+## v1.0.55 已发布，登录校验与人工处理通知修复
 
 2026-12-06用户诊断记录显示开盘登录收到“账号或密码错误”后进入manual，直到20:18恢复。用户只手动补验证码即可登录，尚无法确认该次网站拒绝的具体根因。用户已授权修复。166提交仅选择同表单内可见、可用且唯一的账号/密码/验证码字段，事件派发后核对实际值。字段异常以固定结果传回主进程，进入人工处理。每次提交清除旧弹窗记录，记录当前可见错误基线，结合新弹窗及错误元素变化识别本次结果。同文新弹窗或重绘后的同文提示均可识别。
 
 含糊的“账号或密码错误”刷新登录页、刷新已加载验证码后最多补试一次，第二次仍失败标记“登录校验未通过”。明确密码错误、锁定、冻结或停用提示直接人工处理。人工处理状态立即将Telegram通知加入原持久队列，按事件去重并跨重启保留，成功恢复后通知一次。人工通知使用独立manualNotified标记。普通可恢复错误继续按failureEscalation阈值处理。登录成功后清理临时错误观察器。
 
-本地302项Node测试、8项Electron桌面流程和git diff --check通过，最后修改后重跑Node全套及Electron登录/直接查询流程通过。真实Electron合成登录表单覆盖隐藏/重复字段、填写后被改写、旧提示忽略、同文新提示、补试成功与失败及明确锁定。全部测试使用合成凭据和模拟验证码。当前正式版仍v1.0.54，尚未做真实盘口恢复、手机实收及新版本Windows构建，用户已明确授权发布v1.0.55，正在执行Windows验证。
+本地302项Node测试、8项Electron桌面流程和git diff --check通过，最后修改后重跑Node全套及Electron登录/直接查询流程通过。真实Electron合成登录表单覆盖隐藏/重复字段、填写后被改写、旧提示忽略、同文新提示、补试成功与失败及明确锁定。全部测试使用合成凭据和模拟验证码。用户已明确授权发布v1.0.55。Windows验证构建47652144417及正式发布47652475192成功，GitHub Release与R2清单均为v1.0.55，独立完整下载安装包大小和SHA-512一致。真实盘口恢复、手机实收与服务器长期运行待观察。
 
 ## v1.0.54 已发布，修复重点代理过期误报
 
@@ -108,15 +108,15 @@ v1.0.45后续改动：Telegram金额消息增加第二方向圆点，比较同�
 
 | 项目 | 当前记录 |
 | --- | --- |
-| 正式客户端 | v1.0.54，2026-11-12 发布 |
-| 发布源码/标签 | `16bee15693006d750c98038c84941af40c776c82` / `v1.0.54` |
-| Windows 验证任务 | `43212427642`，成功 |
-| 正式发布任务 | `43212887389`，成功 |
-| 测试证据 | 295 项 Node 测试和 8 项桌面流程通过，Windows 构建及线上完整安装包校验通过 |
-| 安装包字节数 | 117500382 |
-| SHA-512 | `ooiWUjuZqGMm4mrKkabd4eY+vrOsJda3tO3rKDmV2yfLyGqO1xHLZU3MzvwzqSauXVTRqFOdUwonda0HsteEkQ==` |
+| 正式客户端 | v1.0.55，2026-12-06 发布 |
+| 发布源码/标签 | `e82040a535ed80dcda1df964c75793033823ce25` / `v1.0.55` |
+| Windows 验证任务 | `47652144417`，成功 |
+| 正式发布任务 | `47652475192`，成功 |
+| 测试证据 | 302项Node测试、8项桌面流程通过，Windows构建及线上完整安装包校验通过 |
+| 安装包字节数 | 117502049 |
+| SHA-512 | `3HuPhvmOAREzXr4/5giVqn7FnEYMeVI+r2Qnli8Y2IBCpTGh9qKGf8m143UtF6vZJzNBsnJF9JR3bBSBj15zNw==` |
 
-发布证据是上述时间点的记录，不代表持续线上健康。v1.0.54仅更新客户端，未部署Worker/Pages或清理云端数据；已独立完整下载校验安装包。此前证据见 [v1.0.53](docs/history/RELEASE-1.0.53.md)、[v1.0.52](docs/history/RELEASE-1.0.52.md)、[v1.0.51](docs/history/RELEASE-1.0.51.md)、[v1.0.50](docs/history/RELEASE-1.0.50.md)、[v1.0.49](docs/history/RELEASE-1.0.49.md)、[v1.0.48](docs/history/RELEASE-1.0.48.md)、[v1.0.47](docs/history/RELEASE-1.0.47.md)、[v1.0.46](docs/history/RELEASE-1.0.46.md)、[v1.0.45](docs/history/RELEASE-1.0.45.md)、[v1.0.44](docs/history/RELEASE-1.0.44.md) 与 [v1.0.43](docs/history/RELEASE-1.0.43.md)。
+发布证据是上述时间点的记录，不代表持续线上健康。v1.0.55仅更新客户端，未部署Worker/Pages或清理云端数据；已独立完整下载校验安装包。此前证据见 [v1.0.54](docs/history/RELEASE-1.0.54.md)、[v1.0.53](docs/history/RELEASE-1.0.53.md)、[v1.0.52](docs/history/RELEASE-1.0.52.md)、[v1.0.51](docs/history/RELEASE-1.0.51.md)、[v1.0.50](docs/history/RELEASE-1.0.50.md)、[v1.0.49](docs/history/RELEASE-1.0.49.md)、[v1.0.48](docs/history/RELEASE-1.0.48.md)、[v1.0.47](docs/history/RELEASE-1.0.47.md)、[v1.0.46](docs/history/RELEASE-1.0.46.md)、[v1.0.45](docs/history/RELEASE-1.0.45.md)、[v1.0.44](docs/history/RELEASE-1.0.44.md) 与 [v1.0.43](docs/history/RELEASE-1.0.43.md)。
 
 - 仓库：[settlement-monitor-updates](https://github.com/taiyang55667788-lgtm/settlement-monitor-updates)
 - 正式发布：[v1.0.51](https://github.com/taiyang55667788-lgtm/settlement-monitor-updates/releases/tag/v1.0.51)
